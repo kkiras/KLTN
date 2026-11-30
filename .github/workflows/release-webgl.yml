@@ -1,0 +1,92 @@
+name: Release WebGL client to itch.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the build to kkiras/vlu-cmcm on itch.io
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: itch-vlu-cmcm-html5
+  cancel-in-progress: false
+
+jobs:
+  webgl:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Prepare browser login settings
+        env:
+          FIREBASE_WEB_CONFIG: ${{ secrets.FIREBASE_WEB_CONFIG }}
+        run: |
+          printf '%s' "$FIREBASE_WEB_CONFIG" | jq -e '
+            if ([.apiKey, .projectId] | all(type == "string" and length > 0))
+            then {apiKey, projectId} else error("Check the FIREBASE_WEB_CONFIG secret") end
+          ' > Assets/StreamingAssets/firebase-auth-config.json
+          test -s Assets/StreamingAssets/firebase-auth-config.json
+
+      - uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('ProjectSettings/ProjectVersion.txt', 'Packages/packages-lock.json') }}-${{ github.sha }}
+          restore-keys: Library-WebGL-${{ hashFiles('ProjectSettings/ProjectVersion.txt', 'Packages/packages-lock.json') }}-
+
+      - name: Build WebGL release
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: WebGL
+          buildProfile: Assets/Settings/Build Profiles/Web - Release - Desktop - Release.asset
+          versioning: None
+          chownFilesTo: runner:runner
+
+      - name: Locate and verify browser build
+        id: client
+        run: |
+          mapfile -t pages < <(find build/WebGL -name index.html -type f)
+          if (( ${#pages[@]} != 1 )); then echo "::error::Expected a single WebGL index.html"; exit 1; fi
+          folder=$(dirname "${pages[0]}")
+          test -s "$folder/index.html"
+          test -d "$folder/Build"
+          test -s "$folder/StreamingAssets/firebase-auth-config.json"
+          test -s "$folder/StreamingAssets/UnityServicesProjectConfiguration.json"
+          test ! -e "$folder/StreamingAssets/google-auth-config.json"
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+
+      - name: Downloadable build for testing
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CMCM-WebGL-${{ github.run_number }}
+          path: ${{ steps.client.outputs.folder }}/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Install butler
+        if: inputs.publish
+        run: |
+          curl --fail --silent --show-error --location --retry 3 https://broth.itch.zone/butler/linux-amd64/15.32.0/archive/default -o "$RUNNER_TEMP/butler.zip"
+          unzip -q "$RUNNER_TEMP/butler.zip" -d "$RUNNER_TEMP/itch-tools"
+          chmod +x "$RUNNER_TEMP/itch-tools/butler"
+
+      - name: Publish browser build
+        if: inputs.publish
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          BUILD_FOLDER: ${{ steps.client.outputs.folder }}
+        run: |
+          : "${BUTLER_API_KEY:?Set the BUTLER_API_KEY repository secret}"
+          "$RUNNER_TEMP/itch-tools/butler" push "$BUILD_FOLDER" kkiras/vlu-cmcm:html5 --userversion "sha-${GITHUB_SHA:0:12}"

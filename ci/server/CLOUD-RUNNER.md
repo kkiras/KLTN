@@ -43,6 +43,11 @@ Phiên bản Unity lấy từ `ProjectSettings/ProjectVersion.txt`; build dùng 
 Nếu nâng Unity, cần kiểm tra GameCI đã phát hành image cho phiên bản mới.
 Cache `Library` riêng cho Linux Server; lần đầu có thể lâu hơn những lần sau.
 
+Dockerfile tải gói Ubuntu từ mirror `mirrors.edge.kernel.org` qua HTTPS với retry
+và timeout; APT vẫn xác minh chữ ký Ubuntu. CA bundle được lấy từ
+image Alpine chính thức để bootstrap TLS trước khi cài `ca-certificates` của Ubuntu.
+Nếu không tải được package index, build dừng ngay thay vì tiếp tục với index thiếu.
+
 ## Chạy lại khi release lỗi sau bước push
 
 Không build lại cùng tag đã push. Chọn **bỏ tick build_only**, điền tag đã push

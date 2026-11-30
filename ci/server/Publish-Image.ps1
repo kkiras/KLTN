@@ -1,9 +1,14 @@
 #Requires -Version 7.0
-param([Parameter(Mandatory)][ValidatePattern('^sha-[0-9a-f]{12}$')][string]$Version)
+param(
+    [Parameter(Mandatory)][ValidatePattern('^sha-[0-9a-f]{12}$')][string]$Version,
+    [switch]$SkipPush
+)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Set-Location (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-foreach ($key in @('EDGEGAP_IMAGE_REPOSITORY', 'EDGEGAP_REGISTRY_USERNAME', 'EDGEGAP_REGISTRY_PASSWORD')) {
+$requiredKeys = @('EDGEGAP_IMAGE_REPOSITORY')
+if (-not $SkipPush) { $requiredKeys += @('EDGEGAP_REGISTRY_USERNAME', 'EDGEGAP_REGISTRY_PASSWORD') }
+foreach ($key in $requiredKeys) {
     if (-not [Environment]::GetEnvironmentVariable($key)) { throw "Missing $key" }
 }
 if ($env:EDGEGAP_IMAGE_REPOSITORY -notmatch '^registry\.edgegap\.com/[a-z0-9][a-z0-9._/-]+$') {
@@ -31,6 +36,11 @@ try {
     New-Item Logs -ItemType Directory -Force | Out-Null
     & docker logs $container *> Logs/server-container.log
     & docker rm -f $container | Out-Null
+}
+# Build-only runs validate the actual container without logging in or publishing a tag.
+if ($SkipPush) {
+    Write-Output 'Docker smoke test passed; registry push skipped.'
+    exit 0
 }
 # Isolated Docker config prevents overwriting the developer's registry credentials.
 $previousConfig = $env:DOCKER_CONFIG

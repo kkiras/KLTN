@@ -3,6 +3,11 @@ name: Build and deploy KLTN server
 on:
   workflow_dispatch:
     inputs:
+      build_only:
+        description: 'Build and smoke test only (uncheck to replace the Edgegap server)'
+        required: true
+        default: true
+        type: boolean
       deploy_existing:
         description: 'Recovery: existing tag sha-xxxxxxxxxxxx (blank = build this commit)'
         required: false
@@ -18,13 +23,12 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, Windows, X64, kltn-server]
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
     env:
-      UNITY_EDITOR_PATH: ${{ vars.UNITY_EDITOR_PATH }}
       EDGEGAP_APP_NAME: ${{ vars.EDGEGAP_APP_NAME }}
       EDGEGAP_IMAGE_REPOSITORY: ${{ vars.EDGEGAP_IMAGE_REPOSITORY }}
       EDGEGAP_REGISTRY_IMAGE_NAME: ${{ vars.EDGEGAP_REGISTRY_IMAGE_NAME }}
@@ -34,13 +38,21 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
-          # Preserve Library in this dedicated runner workspace. Build output is cleaned separately.
-          clean: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Validate configuration
         id: config
         env:
           EXISTING_TAG: ${{ inputs.deploy_existing }}
+          BUILD_ONLY: ${{ inputs.build_only }}
           ALLOCATOR_READY: ${{ vars.EDGEGAP_ALLOCATOR_READY }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          EDGEGAP_API_TOKEN: ${{ secrets.EDGEGAP_API_TOKEN }}
+          EDGEGAP_REGISTRY_USERNAME: ${{ secrets.EDGEGAP_REGISTRY_USERNAME }}
+          EDGEGAP_REGISTRY_PASSWORD: ${{ secrets.EDGEGAP_REGISTRY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:ALLOCATOR_READY -ne 'true') { throw 'Deploy the updated EdgegapAllocator first, then set EDGEGAP_ALLOCATOR_READY=true.' }
@@ -48,15 +60,27 @@ jobs:
             if (-not [Environment]::GetEnvironmentVariable($key)) { throw "Missing Actions variable: $key" }
           }
           if ($env:EDGEGAP_APP_NAME -ne 'kltn') { throw 'This allocator is configured for app kltn.' }
+          if ($env:BUILD_ONLY -ne 'true') {
+            foreach ($key in @('EDGEGAP_API_TOKEN','EDGEGAP_REGISTRY_USERNAME','EDGEGAP_REGISTRY_PASSWORD')) {
+              if (-not [Environment]::GetEnvironmentVariable($key)) { throw "Missing Actions secret: $key" }
+            }
+          }
+          if ($env:EXISTING_TAG -and $env:BUILD_ONLY -eq 'true') { throw 'Uncheck build_only to deploy an existing tag.' }
           if ($env:EXISTING_TAG) {
             if ($env:EXISTING_TAG -notmatch '^sha-[0-9a-f]{12}$') { throw 'Invalid recovery tag.' }
             $version = $env:EXISTING_TAG
           } else {
-            if (-not (Test-Path -LiteralPath $env:UNITY_EDITOR_PATH -PathType Leaf)) { throw 'Set UNITY_EDITOR_PATH to Unity.exe.' }
+            foreach ($key in @('UNITY_LICENSE','UNITY_EMAIL','UNITY_PASSWORD')) {
+              if (-not [Environment]::GetEnvironmentVariable($key)) { throw "Missing Actions secret: $key" }
+            }
             $os = docker info --format '{{.OSType}}'
-            if ($LASTEXITCODE -ne 0 -or $os -ne 'linux') { throw 'Start Docker Desktop in Linux containers mode.' }
+            if ($LASTEXITCODE -ne 0 -or $os -ne 'linux') { throw 'Runner needs a working Linux Docker engine.' }
             $version = 'sha-' + $env:GITHUB_SHA.Substring(0, 12)
           }
+          $unityVersion = ((Get-Content ProjectSettings/ProjectVersion.txt)[0] -split ': ')[1].Trim()
+          if ($unityVersion -notmatch '^\d+\.\d+\.\d+[a-z]\d+$') { throw 'Invalid Unity editor version.' }
+          "unity_version=$unityVersion" >> $env:GITHUB_OUTPUT
+          "owner=$(id -u):$(id -g)" >> $env:GITHUB_OUTPUT
           python --version
           if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.10+ for the runner account.' }
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -64,17 +88,48 @@ jobs:
         run: python -m unittest discover -s ci/server/tests -v
       - name: Test allocator release gate (no network)
         run: ./ci/server/tests/Test-ReleasedVersion.ps1
+      - name: Restore Unity Library cache
+        if: inputs.deploy_existing == ''
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-LinuxServer-${{ steps.config.outputs.unity_version }}-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-LinuxServer-${{ steps.config.outputs.unity_version }}-
       - name: Build Linux Dedicated Server
         if: inputs.deploy_existing == ''
-        run: ./ci/server/Build-Server.ps1 -UnityPath $env:UNITY_EDITOR_PATH
-      - name: Build, smoke test and push Docker image
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: ${{ steps.config.outputs.unity_version }}
+          # Includes Linux Dedicated Server support, also when the project uses Mono.
+          customImage: unityci/editor:ubuntu-${{ steps.config.outputs.unity_version }}-linux-il2cpp-3
+          targetPlatform: StandaloneLinux64
+          buildMethod: KLTN.Editor.CI.ServerBuild.BuildLinux
+          customParameters: -standaloneBuildSubtarget Server
+          buildsPath: Builds
+          versioning: None
+          chownFilesTo: ${{ steps.config.outputs.owner }}
+      - name: Validate server build output
+        if: inputs.deploy_existing == ''
+        run: |
+          foreach ($file in @('KLTNServer.x86_64', 'UnityPlayer.so', 'KLTNServer_Data')) {
+            if (-not (Test-Path -LiteralPath "Builds/LinuxServer/$file")) { throw "Missing server output: $file" }
+          }
+          @('*BackUpThisFolder_ButDontShipWithYourGame*', '*BurstDebugInformation_DoNotShip*', '*.pdb') |
+            Set-Content Builds/LinuxServer/.dockerignore -Encoding utf8NoBOM
+      - name: Build and smoke test Docker image (push only for release)
         if: inputs.deploy_existing == ''
         env:
           RELEASE_VERSION: ${{ steps.config.outputs.version }}
           EDGEGAP_REGISTRY_USERNAME: ${{ secrets.EDGEGAP_REGISTRY_USERNAME }}
           EDGEGAP_REGISTRY_PASSWORD: ${{ secrets.EDGEGAP_REGISTRY_PASSWORD }}
-        run: ./ci/server/Publish-Image.ps1 -Version $env:RELEASE_VERSION
+        run: ./ci/server/Publish-Image.ps1 -Version $env:RELEASE_VERSION -SkipPush:([bool]::Parse('${{ inputs.build_only }}'))
       - name: Replace the sole Edgegap version and verify deployment
+        if: ${{ !inputs.build_only }}
         env:
           RELEASE_VERSION: ${{ steps.config.outputs.version }}
           EDGEGAP_API_TOKEN: ${{ secrets.EDGEGAP_API_TOKEN }}
@@ -82,8 +137,12 @@ jobs:
           EDGEGAP_REGISTRY_PASSWORD: ${{ secrets.EDGEGAP_REGISTRY_PASSWORD }}
         run: |
           python ci/server/edgegap_release.py --version $env:RELEASE_VERSION --apply
-          if ($LASTEXITCODE -ne 0) { throw 'Edgegap release failed; see ci/server/README.md recovery instructions.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Edgegap release failed; see ci/server/CLOUD-RUNNER.md recovery instructions.' }
           "Released kltn/$env:RELEASE_VERSION. Test deployment stopped; matchmaking starts real deployments." >> $env:GITHUB_STEP_SUMMARY
+      - name: Summarize build test
+        if: inputs.build_only
+        run: |
+          "Cloud build and local Docker smoke test passed. Edgegap was not changed. Run again with build_only unchecked to release." >> $env:GITHUB_STEP_SUMMARY
       - name: Upload build and local container logs
         if: always()
         uses: actions/upload-artifact@v4

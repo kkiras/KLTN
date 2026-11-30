@@ -163,6 +163,7 @@ private static void SetCombatAnimating(bool isAnimating)
             }
 
             StopAllCoroutines();
+            boardPresenter?.ResetCombatZones();
             transitionBanner?.CancelPlayback();
 
             ResetWaterDeaths();
@@ -250,11 +251,15 @@ private static void SetCombatAnimating(bool isAnimating)
                         yield return AnimateAbilityResolution(currentUpdate);
                     }
 
+                    if (boardPresenter != null)
+                        yield return boardPresenter.WaitForCombatZones();
+
                     AbilityPresentationTrace.Record(currentUpdate, "projection");
                     projection.Apply(currentUpdate.snapshot);
                 }
                 finally
                 {
+                    boardPresenter?.ResetCombatZones();
                     if (hasAbilities)
                     {
                         SetAbilityInputBlocked(false);

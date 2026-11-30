@@ -45,12 +45,7 @@ public class GameSettingsUI : MonoBehaviour
     {
         if (saveButton != null) return;
         BuildSaveControls();
-        if (closeButton != null)
-        {
-            SettingsPanelLayout.ApplyLayout(closeButton.transform.parent);
-            SettingsModalStyle.ApplySettings(
-                (RectTransform)closeButton.transform.parent, theme);
-        }
+        // Layout and chrome are authored in the scene and remain editable in the Editor.
         Refresh();
     }
 
@@ -82,12 +77,7 @@ public class GameSettingsUI : MonoBehaviour
         saveLabel = saveButton.GetComponentInChildren<TMP_Text>(true);
         saveLabel.text = "Lưu";
         // Match settings retain their own action; only audio state is shared.
-        PositionAction(saveButton, surrender != null ? 0 : -125);
-        PositionAction(close, surrender != null ? 250 : 125);
-        if (surrender != null)
-        {
-            PositionAction(surrender, -250);
-        }
+        // Preserve authored button placement.
         close.GetComponentInChildren<TMP_Text>(true).text = "Đóng";
         Transform existingStatus = close.transform.parent.Find("AudioSaveStatus");
         saveStatus = existingStatus != null ? existingStatus.GetComponent<TMP_Text>()

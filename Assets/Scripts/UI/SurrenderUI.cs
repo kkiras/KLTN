@@ -12,12 +12,7 @@ public class SurrenderUI : MonoBehaviour
     [Tooltip("LoginScene modal sprites; leave empty to keep the authored look.")]
     [SerializeField] private ModalTheme theme = new ModalTheme();
 
-    private void Awake()
-    {
-        var window = surrenderConfirmPanel != null
-            ? surrenderConfirmPanel.transform.Find("ConfirmWindow") as RectTransform : null;
-        SettingsModalStyle.ApplySurrender(window, theme);
-    }
+    // Confirmation visuals are serialized in GameScene for direct Inspector editing.
 
     public void OpenConfirmation()
     {

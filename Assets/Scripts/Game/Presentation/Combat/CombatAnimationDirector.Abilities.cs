@@ -114,7 +114,7 @@ namespace KLTN.Game.Presentation
 
                 // Finish natural expiry deaths before announcing the next round.
                 // Other ability sequences retain their existing post-banner ordering.
-                if (transitionPending && !effect.isDeathOnly
+                if (transitionPending && !HasCombatResolution(update) && !effect.isDeathOnly
                     && effect.abilityId != CardCostCalculator.AlliedDeathReductionId)
                 {
                     yield return AnimateRoundTransition(update);
@@ -590,7 +590,11 @@ namespace KLTN.Game.Presentation
             if (source == null || enemy == null || ally == null)
             {
                 yield return AnimateAbilityNexusEffect(damage, source, viewer);
-                if (heal != null) yield return AnimateAbilityNexusEffect(heal, source, viewer);
+                if (heal != null)
+                {
+                    yield return PlayNexusHealing(heal.nexusOwner, viewer,
+                        heal.nexusHealthBefore, heal.nexusHealthAfter);
+                }
                 yield break;
             }
             if (batView == null)

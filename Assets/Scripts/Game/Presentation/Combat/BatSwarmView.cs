@@ -52,7 +52,7 @@ namespace KLTN.Game.Presentation
                 bats[i].rectTransform.sizeDelta = new Vector2(p.batWidth, p.batWidth * .75f);
             }
             var minus = Popup(root, "SwarmDamage", "-" + damage, new Color(1, .25f, .3f));
-            var plus = Popup(root, "SwarmHeal", "+" + heal, new Color(.3f, 1, .55f));
+            var plus = heal > 0 ? HealthGainPopup.Create(root, heal) : null;
             wings = PrepareAudio(wings, p.wings, shared, true);
             wings.pitch = p.wingsPitch;
             chirp = PrepareAudio(chirp, p.chirp, shared, false);
@@ -110,7 +110,11 @@ namespace KLTN.Game.Presentation
                         bat.uvRect = new Rect(x/1254f, (1254-top-500)/1254f, 627/1254f, 500/1254f);
                     }
                     AnimatePopup(minus, end, elapsed-p.disperseTime, damage > 0);
-                    AnimatePopup(plus, home, elapsed-(p.disperseTime+.16f), heal > 0);
+                    if (plus != null)
+                    {
+                        HealthGainPopup.Animate(plus, home,
+                            elapsed - (p.disperseTime + .16f));
+                    }
                     Phase = elapsed < p.surroundTime ? "Outbound" : elapsed < p.disperseTime ? "Biting" : "Returning";
                 }
                 refresh = Refresh;

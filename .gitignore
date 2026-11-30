@@ -124,3 +124,7 @@ Tools/LoadTest/results-*/
 /CloudCode/SeasonModule/README.md
 /CloudCode/EdgegapAllocator/README.md
 /ci/server/README.md
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

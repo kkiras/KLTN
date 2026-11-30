@@ -27,6 +27,7 @@ namespace KLTN.Game.Presentation
 
             boardPresenter.PrepareCombat(resolution, viewerSeat);
             Canvas.ForceUpdateCanvases();
+            boardPresenter.HideCombatZones();
 
             yield return null;
 
@@ -96,6 +97,7 @@ namespace KLTN.Game.Presentation
 
             if (survivingCards.Count == 0)
             {
+                boardPresenter.ReturnCombatZones();
                 yield break;
             }
 
@@ -191,6 +193,7 @@ namespace KLTN.Game.Presentation
                             + $"GuestVisual={hasGuestVisual}."
                     );
 
+                    StartDamageFeedback(PlayCombatNexusHealing(step, viewerSeat));
                     yield break;
                 }
 
@@ -199,7 +202,9 @@ namespace KLTN.Game.Presentation
 
                 yield return AnimateRetreat(hostAnimator, guestAnimator);
 
-                yield return AnimateUnitCollision(step, hostAnimator, guestAnimator);
+                yield return AnimateUnitCollision(
+                    step, viewerSeat, hostAnimator, guestAnimator
+                );
 
                 preparedAnimators.Remove(hostAnimator);
                 preparedAnimators.Remove(guestAnimator);
@@ -219,6 +224,7 @@ namespace KLTN.Game.Presentation
                         + $"Slot={step.slotIndex}."
                 );
 
+                StartDamageFeedback(PlayCombatNexusHealing(step, viewerSeat));
                 yield break;
             }
 
@@ -267,6 +273,7 @@ namespace KLTN.Game.Presentation
 
         private IEnumerator AnimateUnitCollision(
             CombatStepDto step,
+            int viewerSeat,
             CombatCardAnimator hostAnimator,
             CombatCardAnimator guestAnimator
         )
@@ -306,6 +313,8 @@ namespace KLTN.Game.Presentation
             StartDamageFeedback(PlayCardDamage(hostFeedback, step.hostCard));
 
             StartDamageFeedback(PlayCardDamage(guestFeedback, step.guestCard));
+
+            StartDamageFeedback(PlayCombatNexusHealing(step, viewerSeat));
 
             yield return WaitUnscaled(impactHoldDuration);
 
@@ -377,6 +386,8 @@ namespace KLTN.Game.Presentation
             {
                 StartDamageFeedback(targetFeedback.PlayDamage(damage, healthAfter));
             }
+
+            StartDamageFeedback(PlayCombatNexusHealing(step, viewerSeat));
 
             yield return WaitUnscaled(impactHoldDuration);
 

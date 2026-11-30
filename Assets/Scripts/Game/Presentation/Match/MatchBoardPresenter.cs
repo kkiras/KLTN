@@ -189,6 +189,7 @@ namespace KLTN.Game.Presentation
 
         private void OnDisable()
         {
+            ResetCombatZones();
             ClearFlames();
             if (projection != null)
             {
@@ -1820,7 +1821,6 @@ namespace KLTN.Game.Presentation
             public RectTransform cardRect;
             public RectTransform reserveRoot;
             public RectTransform placeholderRect;
-            public Vector3 targetWorldPos;
             public float reserveWidth;
             public float scaleRatio;
         }
@@ -1837,13 +1837,29 @@ namespace KLTN.Game.Presentation
                 yield break;
             }
 
+            // Reserve order can differ from combat slot order. Insert placeholders
+            // in snapshot order, including when no existing neighbour is present.
+            var orderedSurvivors = new List<ResolvedCardDto>(survivors);
+            orderedSurvivors.Sort((left, right) =>
+            {
+                int GetIndex(ResolvedCardDto card)
+                {
+                    if (card?.cardBefore == null) return int.MaxValue;
+                    CardViewDto[] reserve = card.seat == viewerSeat
+                        ? postCombatSnapshot?.self?.reserve
+                        : postCombatSnapshot?.opponent?.reserve;
+                    return reserve == null ? int.MaxValue : Array.FindIndex(
+                        reserve, entry => entry?.instanceId == card.cardBefore.instanceId);
+                }
+                return GetIndex(left).CompareTo(GetIndex(right));
+            });
             var plans = new List<CombatSurvivorReturnPlan>(survivors.Count);
             bool hasSelfSurvivor = false;
             bool hasOpponentSurvivor = false;
 
             for (int i = 0; i < survivors.Count; i++)
             {
-                ResolvedCardDto survivor = survivors[i];
+                ResolvedCardDto survivor = orderedSurvivors[i];
                 if (
                     survivor?.cardBefore == null
                     || string.IsNullOrWhiteSpace(survivor.cardBefore.instanceId)
@@ -1924,7 +1940,6 @@ namespace KLTN.Game.Presentation
                         cardRect = cardRect,
                         reserveRoot = reserveRoot,
                         placeholderRect = placeholderRect,
-                        targetWorldPos = Vector3.zero,
                         reserveWidth = reserveSize.x,
                         scaleRatio = scaleRatio,
                     }
@@ -1933,6 +1948,7 @@ namespace KLTN.Game.Presentation
 
             if (plans.Count == 0)
             {
+                ReturnCombatZones();
                 yield break;
             }
 
@@ -1946,18 +1962,7 @@ namespace KLTN.Game.Presentation
                 LayoutRebuilder.ForceRebuildLayoutImmediate(opponentReserveRoot);
             }
 
-            for (int i = 0; i < plans.Count; i++)
-            {
-                CombatSurvivorReturnPlan plan = plans[i];
-                if (plan.placeholderRect != null)
-                {
-                    plan.targetWorldPos = plan.placeholderRect.TransformPoint(
-                        plan.placeholderRect.rect.center
-                    );
-                }
-                plans[i] = plan;
-            }
-
+            ReturnCombatZones();
             RectTransform effectiveMotionLayer = motionLayer != null ? motionLayer : dragLayer;
             Sequence masterSeq = DOTween.Sequence();
 
@@ -1969,61 +1974,7 @@ namespace KLTN.Game.Presentation
                     continue;
                 }
 
-                Vector3 targetWorldPos = plan.targetWorldPos;
                 float delay = i * Mathf.Max(0f, combatReturnToReserveStagger);
-
-                LayoutElement placeholderLayout = plan.placeholderRect.GetComponent<LayoutElement>();
-                if (
-                    placeholderLayout != null
-                    && plan.reserveRoot != null
-                    && plan.reserveRoot.childCount > 1
-                )
-                {
-                    float targetWidth = plan.reserveWidth > 0f ? plan.reserveWidth : 150f;
-                    float currentWidth = 0f;
-                    placeholderLayout.preferredWidth = 0f;
-                    plan.placeholderRect.SetSizeWithCurrentAnchors(
-                        RectTransform.Axis.Horizontal,
-                        0f
-                    );
-
-                    RectTransform capturedReserveRoot = plan.reserveRoot;
-                    RectTransform capturedPlaceholderRect = plan.placeholderRect;
-                    masterSeq.Insert(
-                        delay,
-                        DOTween
-                            .To(
-                                () => currentWidth,
-                                w =>
-                                {
-                                    currentWidth = w;
-                                    if (
-                                        capturedPlaceholderRect == null
-                                        || placeholderLayout == null
-                                    )
-                                    {
-                                        return;
-                                    }
-
-                                    placeholderLayout.preferredWidth = w;
-                                    capturedPlaceholderRect.SetSizeWithCurrentAnchors(
-                                        RectTransform.Axis.Horizontal,
-                                        w
-                                    );
-                                    if (capturedReserveRoot != null)
-                                    {
-                                        LayoutRebuilder.ForceRebuildLayoutImmediate(
-                                            capturedReserveRoot
-                                        );
-                                    }
-                                },
-                                targetWidth,
-                                combatReturnToReserveDuration * 0.85f
-                            )
-                            .SetEase(Ease.OutCubic)
-                            .SetLink(capturedPlaceholderRect.gameObject)
-                    );
-                }
 
                 plan.cardRect.DOKill();
 
@@ -2035,10 +1986,24 @@ namespace KLTN.Game.Presentation
 
                 plan.view.GetComponent<CardShadowVFX>()?.ShowFixedShadow();
 
+                Vector3 returnStartPosition = plan.cardRect.position;
                 masterSeq.Insert(
                     delay,
-                    plan.cardRect.DOMove(targetWorldPos, combatReturnToReserveDuration)
-                        .SetEase(Ease.InOutCubic)
+                    DOTween.To(
+                        () => 0f,
+                        progress =>
+                        {
+                            if (plan.cardRect != null && plan.placeholderRect != null)
+                            {
+                                Vector3 destination = plan.placeholderRect.TransformPoint(
+                                    plan.placeholderRect.rect.center);
+                                plan.cardRect.position = Vector3.Lerp(
+                                    returnStartPosition, destination, progress);
+                            }
+                        },
+                        1f,
+                        combatReturnToReserveDuration
+                    ).SetEase(Ease.OutCubic)
                 );
                 masterSeq.Insert(
                     delay,

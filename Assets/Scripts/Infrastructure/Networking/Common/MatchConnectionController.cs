@@ -355,6 +355,11 @@ public static bool IsDedicatedMatch
         Debug.LogWarning(
             $"[Reconnect] Lost connection mid-match ({route}). Event: {disconnectEvent?.ToString() ?? "unknown"}. Reason: {reason}");
 
+        if (route == Route.Dedicated && SceneManager.GetActiveScene().name == SceneNames.GameScene)
+        {
+            StartCoroutine(WaitForDedicatedServer());
+            return;
+        }
         if (saved != null)
         {
             OpenRecovery();
@@ -696,6 +701,11 @@ public static bool IsDedicatedMatch
     {
         if (snapshot != null && snapshot.matchStartedUtcMs > 0)
         {
+            // The initial assignment carries the matchmaker id. The snapshot identifies
+            // the actual match document and the session used for dedicated recovery.
+            if (route == Route.Dedicated && !string.IsNullOrEmpty(snapshot.matchId) &&
+                (expectedResumeId == null || expectedResumeId == snapshot.matchId))
+                dedicatedMatchId = snapshot.matchId;
             matchRunning = snapshot.outcome == (int)MatchOutcome.Running;
             if (snapshot.supportsMenuRecovery) TrackRecovery(snapshot);
         }

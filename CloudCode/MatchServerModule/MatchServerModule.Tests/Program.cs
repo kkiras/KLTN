@@ -295,6 +295,35 @@ class P
         Check(await Coins("u1") == beforeDraw &&
             await MatchRecovery.PlayerAsync(fs, recoveryId, "p1", false, now) == "finished",
             "both absent closes recovery without rewards");
+        string outage = MatchRecords.NewMatchId();
+        string outageToken = await NewMatch(outage, T);
+        await MatchRecords.SetServerAsync(fs, outage, "shared-server", "deployment-123");
+        Task<DeploymentState> Stopped(string id, string proof) => Task.FromResult(
+            id == "deployment-123" ? DeploymentState.Stopped : DeploymentState.Unknown);
+        Check(await MatchRecovery.VerifyDedicatedAsync(fs, outage, now, Stopped) == null,
+            "allocation alone cannot qualify for a server-failure draw");
+        await MatchRecovery.PollAsync(fs, outage, null, outageToken, 0, now);
+        await MatchRecovery.PlayerAsync(fs, outage, "p1", true, now);
+        string outageRoute = new JsonObject { ["owner"] = "p2", ["matchId"] = outage }.ToJsonString();
+        await MatchRecovery.SaveRouteAsync(fs, "p2", outage, outageRoute);
+        Check(await MatchRecovery.VerifyDedicatedAsync(fs, outage, now + M,
+            (_, _) => Task.FromResult(DeploymentState.Running)) == "verifying" &&
+            await MatchRecovery.PlayerAsync(fs, outage, "p2", false, now + M) == "pending",
+            "stale heartbeat and pending surrender alone cannot decide a dedicated match");
+        var beforeGuestDraw = await Coins("u2");
+        await Task.WhenAll(MatchRecovery.SweepAsync(fs, now + M, Stopped),
+            MatchRecovery.VerifyDedicatedAsync(fs, outage, now + M, Stopped));
+        var lateReport = await MatchService.ReportAsync(fs, Rep(outage, outageToken, "GuestWon", "p1", 4, T), now + M);
+        Check(lateReport.AlreadyReported && lateReport.Players.Count == 2 && lateReport.Players.All(p => p.Result == "draw") &&
+            await Coins("u1") == beforeDraw && await Coins("u2") == beforeGuestDraw,
+            "confirmed outage wins once over uncommitted surrender and concurrent reports, without rewards");
+        Check(await MatchRecovery.PlayerAsync(fs, outage, "p1", false, now) == "server_failure_draw" &&
+            await MatchRecovery.PlayerAsync(fs, outage, "p2", false, now) == "server_failure_draw" &&
+            await MatchRecovery.FindRouteAsync(fs, "p2", now) == outageRoute,
+            "both seats recover the same outage result including after a browser restart");
+        await MatchRecovery.AcknowledgeAsync(fs, "p2", outage);
+        Check(await MatchRecovery.FindRouteAsync(fs, "p2", now) == "", "acknowledged outage stays dismissed");
+        await CheckRemovedDeployment(T, now);
         await CheckListenMatches(lookup, T + 10 * H);
 
         Console.WriteLine(fails == 0 ? "\nall passed" : $"\n{fails} failed");
@@ -303,6 +332,44 @@ class P
     }
 
     #region Helpers
+
+    static async Task CheckRemovedDeployment(long created, long now)
+    {
+        string id = MatchRecords.NewMatchId();
+        string matchToken = await NewMatch(id, created);
+        const string deployment = "removed-server";
+        const string credential = "fixture";
+        await MatchRecords.SetServerAsync(fs, id, "server-id", deployment);
+        await MatchRecords.RememberReadyDeploymentAsync(fs, id, deployment, credential);
+        await MatchRecovery.PollAsync(fs, id, null, matchToken, 0, now);
+        using var provider = new HttpClient(new DeploymentInventory());
+        Task<DeploymentState> Probe(string target, string proof) =>
+            EdgegapDeploymentStatus.ReadAsync(provider, target, proof, credential);
+        Check(await EdgegapDeploymentStatus.ReadAsync(provider, deployment,
+            MatchRecords.HashToken(deployment + ":another-account"), credential) == DeploymentState.Unknown,
+            "provider 404 with a different account cannot prove removal");
+        Check(await MatchRecovery.VerifyDedicatedAsync(fs, id, now, Probe) == "verifying",
+            "a fresh dedicated heartbeat prevents settlement from an empty inventory");
+        Check(await MatchRecovery.VerifyDedicatedAsync(fs, id, now + 15000, Probe) == "settled" &&
+            await MatchRecovery.PlayerAsync(fs, id, "p1", false, now) == "server_failure_draw",
+            "verified allocation removed from its own inventory plus stale heartbeat settles the match");
+    }
+
+    sealed class DeploymentInventory : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            if (request.RequestUri.AbsolutePath == "/v1/status/removed-server")
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+            if (request.RequestUri.AbsolutePath != "/v1/deployments" ||
+                !Uri.UnescapeDataString(request.RequestUri.Query).Contains("removed-server"))
+                throw new InvalidOperationException("Unexpected deployment lookup");
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) {
+                Content = new StringContent("{\"total_count\":0,\"data\":[]}")
+            });
+        }
+    }
 
     static async Task CheckListenMatches(FakeLookup lookup, long at)
     {
@@ -414,7 +481,7 @@ class P
         await MatchRecovery.PollAsync(fs, room, "p1", null, 3, at + 40000);
         Check(await MatchRecovery.PlayerAsync(fs, room, "p2", false, at + 45000) == "active",
             "guest losing contact cannot forfeit a live host");
-        Check((await fs.DueListenMatchesAsync(at + 85000)).Contains(room), "sweeper finds overdue match");
+        Check((await fs.DueMatchesAsync("hostDueMs", at + 85000)).Contains(room), "sweeper finds overdue match");
         var decisions = await Task.WhenAll(MatchRecovery.PlayerAsync(fs, room, "p2", false, at + 85000),
             MatchRecovery.PlayerAsync(fs, room, "p1", true, at + 85001));
         Check(decisions[0] == "won" && decisions[1] == "lost", "simultaneous expiry and quit settle once");
@@ -434,7 +501,7 @@ class P
         await MatchRecovery.SweepAsync(fs, at + 45000);
         var finalized = FirestoreAdmin.Fields((await fs.GetAsync(MatchRecords.MatchPath(room))).document);
         Check(FirestoreAdmin.GetString(finalized, "winnerPlayerId") == "p2"
-            && !(await fs.DueListenMatchesAsync(at + 50000)).Contains(room),
+            && !(await fs.DueMatchesAsync("hostDueMs", at + 50000)).Contains(room),
             "offline sweep closes match without either participant and removes it from due matches");
         var noSeason = await PublicMatchProfile.ReadAsync(fs, "u1", at - 120000);
         Check(noSeason.SeasonId == 0 && noSeason.Points == -1,

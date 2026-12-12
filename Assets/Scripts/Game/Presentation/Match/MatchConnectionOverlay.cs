@@ -36,6 +36,9 @@ namespace KLTN.Game.Presentation
         private TMP_Text secondaryLabel;
         private Action primaryAction;
         private Action secondaryAction;
+        private Button closeButton;
+        private TMP_Text closeLabel;
+        private Action closeAction;
 
         #endregion
 
@@ -64,13 +67,16 @@ namespace KLTN.Game.Presentation
             string primaryText = null,
             Action onPrimary = null,
             string secondaryText = null,
-            Action onSecondary = null
+            Action onSecondary = null,
+            Action onClose = null
         )
         {
             Build();
             dialogText.text = message;
             primaryAction = onPrimary;
             secondaryAction = onSecondary;
+            closeAction = onClose;
+            ConfigureButton(closeButton, closeLabel, onClose == null ? null : "Đóng");
             ConfigureButton(primaryButton, primaryLabel, primaryText);
             ConfigureButton(secondaryButton, secondaryLabel, secondaryText);
 
@@ -101,6 +107,7 @@ namespace KLTN.Game.Presentation
 
             primaryAction = null;
             secondaryAction = null;
+            closeAction = null;
         }
 
         public void HideAll()
@@ -156,6 +163,13 @@ namespace KLTN.Game.Presentation
             primaryButton.onClick.AddListener(() => primaryAction?.Invoke());
             secondaryButton = CreateButton(dialogPanel, new Vector2(220f, 40f), out secondaryLabel);
             secondaryButton.onClick.AddListener(() => secondaryAction?.Invoke());
+            closeButton = CreateButton(dialogPanel, Vector2.zero, out closeLabel);
+            var closeRect = (RectTransform)closeButton.transform;
+            closeRect.anchorMin = closeRect.anchorMax = new Vector2(1f, 1f);
+            closeRect.pivot = new Vector2(1f, 1f);
+            closeRect.sizeDelta = new Vector2(145f, 65f);
+            closeRect.anchoredPosition = new Vector2(-12f, -12f);
+            closeButton.onClick.AddListener(() => closeAction?.Invoke());
 
             bannerRoot.SetActive(false);
             dialogRoot.SetActive(false);

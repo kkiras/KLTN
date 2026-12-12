@@ -5,6 +5,8 @@ using KLTN.CloudCode.Shared;
 
 namespace KLTN.CloudCode.MatchServer
 {
+    public enum DeploymentState { Unknown, Running, Stopped, Absent }
+
     public static class MatchRecovery
     {
         public const long GraceMs = 45000;
@@ -51,10 +53,26 @@ namespace KLTN.CloudCode.MatchServer
             var record = FirestoreAdmin.Fields(
                 (await db.GetAsync(PlayerDirectory.PlayerPath(player) + "/recovery/current")).document);
             string id = FirestoreAdmin.GetString(record, "matchId");
-            if (string.IsNullOrEmpty(id)) return "";
+            if (string.IsNullOrEmpty(id) || FirestoreAdmin.GetBool(record, "acknowledged")) return "";
             string status = await PlayerAsync(db, id, player, false, now);
             if (status == "won" || status == "lost" || status == "finished") return "";
             return FirestoreAdmin.GetString(record, "route") ?? "";
+        }
+
+        public static Task<string> AcknowledgeAsync(FirestoreAdmin db, string player, string id)
+        {
+            Validate(player);
+            Validate(id);
+            string path = PlayerDirectory.PlayerPath(player) + "/recovery/current";
+            return db.RunTransactionAsync(async tx =>
+            {
+                var (doc, version) = await tx.GetAsync(path);
+                if (FirestoreAdmin.GetString(FirestoreAdmin.Fields(doc), "matchId") == id)
+                    await tx.CommitAsync(new JsonArray { tx.Patch(path, new JsonObject {
+                        ["acknowledged"] = FirestoreAdmin.Boolean(true)
+                    }, version) });
+                return "ok";
+            });
         }
 
         // Only the backend clock participates in a host lease decision.
@@ -99,6 +117,7 @@ namespace KLTN.CloudCode.MatchServer
 
         private static string Result(JsonObject fields, string player)
         {
+            if (FirestoreAdmin.GetString(fields, "finishReason") == "server_failure") return "server_failure_draw";
             string winner = FirestoreAdmin.GetString(fields, "winnerPlayerId");
             if (string.IsNullOrEmpty(winner)) return "finished";
             return winner == player ? "won" : "lost";
@@ -129,10 +148,14 @@ namespace KLTN.CloudCode.MatchServer
                             ["lastRound"] = FirestoreAdmin.Integer(Math.Max(0, round))
                         }, version) });
                 }
-                else if (!FirestoreAdmin.GetBool(f, "recoveryActive"))
+                else
                 {
                     await tx.CommitAsync(new JsonArray { tx.Patch(MatchRecords.MatchPath(id),
-                        new JsonObject { ["recoveryActive"] = FirestoreAdmin.Boolean(true) }, version) });
+                        new JsonObject {
+                            ["recoveryActive"] = FirestoreAdmin.Boolean(true),
+                            ["dedicatedLastPulseMs"] = FirestoreAdmin.Integer(now),
+                            ["dedicatedCheckMs"] = FirestoreAdmin.Integer(now + 15000)
+                        }, version) });
                 }
                 return FirestoreAdmin.GetString(f, "requestedLoser") ?? "";
             });
@@ -141,11 +164,74 @@ namespace KLTN.CloudCode.MatchServer
             return await PollAsync(db, id, host, token, round, now);
         }
 
-        public static async Task SweepAsync(FirestoreAdmin db, long now)
+        // Older allocations only stored serverId. In single-match deployments it was the
+        // Edgegap request id itself; shared servers stored the mapping in servers/{id}.
+        internal static async Task<string> DeploymentAsync(FirestoreAdmin db, JsonObject fields)
         {
-            var due = await db.DueListenMatchesAsync(now);
+            string deployment = FirestoreAdmin.GetString(fields, "deploymentId");
+            if (!string.IsNullOrEmpty(deployment)) return deployment;
+            string server = FirestoreAdmin.GetString(fields, "serverId");
+            if (string.IsNullOrEmpty(server)) return null;
+            var record = FirestoreAdmin.Fields((await db.GetAsync(ServerRecords.ServerPath(server))).document);
+            return record == null ? server : FirestoreAdmin.GetString(record, "deploymentId");
+        }
+
+        public static async Task<string> VerifyDedicatedAsync(FirestoreAdmin db, string id, long now,
+            Func<string, string, Task<DeploymentState>> probe)
+        {
+            var fields = FirestoreAdmin.Fields((await db.GetAsync(MatchRecords.MatchPath(id))).document);
+            var players = FirestoreAdmin.GetStrings(fields, "players");
+            if (FirestoreAdmin.Has(fields, "reportedAt")) return "settled";
+            if (players.Count != 2 ||
+                !FirestoreAdmin.GetBool(fields, "recoveryActive") ||
+                FirestoreAdmin.GetString(fields, "mode") == "listen") return null;
+            string deployment = await DeploymentAsync(db, fields);
+            if (string.IsNullOrEmpty(deployment)) return "verifying";
+            long pulse = FirestoreAdmin.GetLong(fields, "dedicatedLastPulseMs");
+            bool recent = pulse > 0 && now - pulse < 15000;
+            var state = await probe(deployment, FirestoreAdmin.GetString(fields, "readyDeploymentProof"));
+            if (state == DeploymentState.Running) return recent || pulse == 0 ? null : "verifying";
+            if (state == DeploymentState.Unknown || state == DeploymentState.Absent && (recent || pulse == 0))
+                return "verifying";
+            var result = await MatchService.ReportServerFailureAsync(db, new MatchService.Report {
+                MatchId = id, HostPlayerId = players[0], GuestPlayerId = players[1],
+                MatchStartedUtcMs = FirestoreAdmin.ParseTimestamp(fields["createdAt"])
+            }, deployment, now, state == DeploymentState.Absent);
+            return result.Players.Count == 2 ? "settled" : "verifying";
+        }
+
+        public static async Task SweepAsync(FirestoreAdmin db, long now,
+            Func<string, string, Task<DeploymentState>> probe = null)
+        {
+            var due = await db.DueMatchesAsync("hostDueMs", now);
             await Parallel.ForEachAsync(due, new ParallelOptions { MaxDegreeOfParallelism = 4 },
                 async (id, _) => await ResolveExpiredAsync(db, id, now));
+            if (probe == null) return;
+            var dedicated = await db.DueMatchesAsync("dedicatedCheckMs", now);
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+            await Parallel.ForEachAsync(dedicated, new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                async (id, _) =>
+                {
+                    try
+                    {
+                        // Rotate outstanding matches through the bounded query, including when
+                        // the provider is unavailable. A new server pulse owns the next deadline.
+                        bool dueForCheck = await db.RunTransactionAsync(async tx =>
+                        {
+                            string path = MatchRecords.MatchPath(id);
+                            var (doc, version) = await tx.GetAsync(path);
+                            long check = FirestoreAdmin.GetLong(FirestoreAdmin.Fields(doc), "dedicatedCheckMs");
+                            if (check <= 0 || check > now) return false;
+                            await tx.CommitAsync(new JsonArray { tx.Patch(path, new JsonObject {
+                                ["dedicatedCheckMs"] = FirestoreAdmin.Integer(now + 60000)
+                            }, version) });
+                            return true;
+                        });
+                        if (dueForCheck) await VerifyDedicatedAsync(db, id, now, probe);
+                    }
+                    catch (Exception ex) { errors.Enqueue(ex); }
+                });
+            if (!errors.IsEmpty) throw new AggregateException(errors);
         }
 
         private static async Task ResolveExpiredAsync(FirestoreAdmin db, string id, long now)

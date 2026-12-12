@@ -94,12 +94,12 @@ namespace KLTN.CloudCode.Shared
             root = $"projects/{projectId}/databases/(default)/documents";
         }
 
-        public async Task<List<string>> DueListenMatchesAsync(long now)
+        public async Task<List<string>> DueMatchesAsync(string deadlineField, long now)
         {
             var query = new JsonObject {
                 ["from"] = new JsonArray(new JsonObject { ["collectionId"] = "matches" }),
                 ["where"] = new JsonObject { ["fieldFilter"] = new JsonObject {
-                    ["field"] = new JsonObject { ["fieldPath"] = "hostDueMs" },
+                    ["field"] = new JsonObject { ["fieldPath"] = deadlineField },
                     ["op"] = "LESS_THAN_OR_EQUAL", ["value"] = Integer(now) } },
                 ["limit"] = 100
             };

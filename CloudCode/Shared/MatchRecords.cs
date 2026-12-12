@@ -90,10 +90,32 @@ namespace KLTN.CloudCode.Shared
         }
 
         /// <summary>Records which server (Edgegap request id) hosts the match.</summary>
-        public static Task SetServerAsync(FirestoreAdmin firestore, string matchId, string serverId)
+        public static Task SetServerAsync(FirestoreAdmin firestore, string matchId, string serverId,
+            string deploymentId = null)
         {
             var fields = new JsonObject { ["serverId"] = FirestoreAdmin.String(serverId) };
+            if (!string.IsNullOrEmpty(deploymentId)) fields["deploymentId"] = FirestoreAdmin.String(deploymentId);
             return firestore.CommitAsync(new JsonArray { firestore.Patch(MatchPath(matchId), fields) });
+        }
+
+        // Bind an independently verified READY response to its allocation and credential.
+        // Later an empty inventory is meaningful only in the same provider account.
+        public static Task<bool> RememberReadyDeploymentAsync(FirestoreAdmin db, string matchId,
+            string deploymentId, string credential)
+        {
+            return db.RunTransactionAsync(async tx =>
+            {
+                string path = MatchPath(matchId);
+                var (doc, version) = await tx.GetAsync(path);
+                var fields = FirestoreAdmin.Fields(doc);
+                if (FirestoreAdmin.GetString(fields, "deploymentId") != deploymentId) return false;
+                string proof = HashToken(deploymentId + ":" + credential);
+                if (FirestoreAdmin.GetString(fields, "readyDeploymentProof") != proof)
+                    await tx.CommitAsync(new JsonArray { tx.Patch(path, new JsonObject {
+                        ["readyDeploymentProof"] = FirestoreAdmin.String(proof)
+                    }, version) });
+                return true;
+            });
         }
 
         /// <summary>FR-RANK-12: every pair of players is within <see cref="RankMatchmakingPolicy.MaxTierDifference"/>.</summary>

@@ -49,12 +49,14 @@ namespace KLTN.Infrastructure.CloudCode
             }, CancellationToken.None);
         }
 
-        public static Task<string> RecoverAsync(string matchId, bool surrender)
+        public static Task<string> RecoverAsync(string matchId, bool surrender, bool acknowledge = false)
         {
-            return CallAsync<string>("RecoverMatch", new Dictionary<string, object>
+            var parameters = new Dictionary<string, object>
             {
                 ["matchId"] = matchId, ["surrender"] = surrender
-            }, CancellationToken.None);
+            };
+            if (acknowledge) parameters["acknowledge"] = true;
+            return CallAsync<string>("RecoverMatch", parameters, CancellationToken.None);
         }
 
         public static Task<string> PulseAsync(string matchId, int round, CancellationToken token)

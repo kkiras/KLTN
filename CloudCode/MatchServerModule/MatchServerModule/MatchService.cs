@@ -178,6 +178,13 @@ namespace KLTN.CloudCode.MatchServer
                 SeatId.Host, now, report.HostPlayerId, true));
         }
 
+        internal static Task<ReportResultResponse> ReportServerFailureAsync(FirestoreAdmin db,
+            Report report, string deploymentId, long now, bool requireStalePulse)
+        {
+            return db.RunTransactionAsync(tx => TryReportAsync(tx, report, MatchOutcome.Draw,
+                null, now, null, failedDeployment: deploymentId, requireStalePulse: requireStalePulse));
+        }
+
         private static async Task<ReportResultResponse> ReportCoreAsync(
             FirestoreAdmin firestore, Report report, long nowUtcMs, string listenHostPlayerId)
         {
@@ -207,13 +214,26 @@ namespace KLTN.CloudCode.MatchServer
             MatchOutcome outcome,
             SeatId? surrenderedSeat,
             long nowUtcMs,
-            string listenHostPlayerId, bool expiryOnly = false
+            string listenHostPlayerId, bool expiryOnly = false, string failedDeployment = null,
+            bool requireStalePulse = false
         )
         {
             string matchPath = MatchRecords.MatchPath(report.MatchId);
             (JsonObject match, string matchVersion) = await firestore.GetAsync(matchPath);
             string refusal = null;
-            if (listenHostPlayerId == null)
+            if (failedDeployment != null)
+            {
+                var fields = FirestoreAdmin.Fields(match);
+                var players = FirestoreAdmin.GetStrings(fields, "players");
+                long pulse = FirestoreAdmin.GetLong(fields, "dedicatedLastPulseMs");
+                if (!FirestoreAdmin.GetBool(fields, "recoveryActive") || players.Count != 2 ||
+                    (requireStalePulse && (pulse == 0 || nowUtcMs - pulse < 15000)) ||
+                    players[0] != report.HostPlayerId || players[1] != report.GuestPlayerId ||
+                    FirestoreAdmin.GetString(fields, "mode") == "listen" ||
+                    await MatchRecovery.DeploymentAsync(firestore, fields) != failedDeployment)
+                    return new ReportResultResponse();
+            }
+            else if (listenHostPlayerId == null)
             {
                 refusal = CheckMatch(match, report.MatchToken, new[] { report.HostPlayerId, report.GuestPlayerId });
             }
@@ -243,7 +263,7 @@ namespace KLTN.CloudCode.MatchServer
 
             bool hostExpired = listenHostPlayerId != null && MatchRecovery.Expired(matchFields, nowUtcMs);
             if (expiryOnly && !hostExpired) return new ReportResultResponse();
-            string loser = FirestoreAdmin.GetString(matchFields, "requestedLoser");
+            string loser = failedDeployment == null ? FirestoreAdmin.GetString(matchFields, "requestedLoser") : null;
             if (loser == null && hostExpired) loser = report.HostPlayerId;
             if (loser != null)
             {
@@ -257,7 +277,7 @@ namespace KLTN.CloudCode.MatchServer
             long createdAt = FirestoreAdmin.ParseTimestamp(matchFields["createdAt"]);
             long startedAt = SaneStart(report.MatchStartedUtcMs, createdAt, nowUtcMs);
             bool ranked = FirestoreAdmin.GetBool(matchFields, "ranked", true);
-            bool recordOnly = (!ranked && listenHostPlayerId != null)
+            bool recordOnly = failedDeployment != null || (!ranked && listenHostPlayerId != null)
                 || (report.Outcome == "AbandonedDraw" && outcome == MatchOutcome.Draw);
             SeasonWindow? season = recordOnly ? null : await SeasonDocuments.RunningAsync(firestore, nowUtcMs);
             RankedEligibility eligibility = RankedEligibilityPolicy.Check(season, startedAt, nowUtcMs);
@@ -322,6 +342,8 @@ namespace KLTN.CloudCode.MatchServer
                 new JsonObject
                 {
                     ["reportedAt"] = FirestoreAdmin.Timestamp(nowUtcMs),
+                    ["dedicatedCheckMs"] = new JsonObject { ["nullValue"] = null },
+                    ["finishReason"] = FirestoreAdmin.String(failedDeployment != null ? "server_failure" : null),
                     ["outcome"] = FirestoreAdmin.String(outcome.ToString()),
                     ["decidedLoser"] = FirestoreAdmin.String(loser ?? report.SurrenderedPlayerId),
                     ["winnerPlayerId"] = FirestoreAdmin.String(outcome == MatchOutcome.Draw ? null :

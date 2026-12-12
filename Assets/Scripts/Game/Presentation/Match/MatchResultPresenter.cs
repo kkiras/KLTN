@@ -101,6 +101,16 @@ public class MatchResultPresenter : MonoBehaviour
 
     #region Public API
 
+    public void ShowServerFailureDraw(string matchId)
+    {
+        finishedMatchId = matchId;
+        finishedOutcome = MatchOutcome.Draw;
+        shownSettlement = null;
+        HideAll();
+        if (dimBackground != null) dimBackground.SetActive(true);
+        ShowBanner(new MatchResultRewards("+0", "+0", "0", null));
+    }
+
     /// <summary>Kept for persistent button listeners authored before the new screen.</summary>
     public void OnReturnButtonClicked()
     {

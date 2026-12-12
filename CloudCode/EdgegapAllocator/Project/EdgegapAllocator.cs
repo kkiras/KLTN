@@ -192,7 +192,7 @@ public class EdgegapAllocator(
                 return Error(placement.Error);
             }
 
-            await MatchRecords.SetServerAsync(firestore, matchId, placement.ServerId);
+            await MatchRecords.SetServerAsync(firestore, matchId, placement.ServerId, placement.DeploymentId);
 
             return new AllocateResponse(AllocateStatus.Created)
             {
@@ -485,6 +485,11 @@ public class EdgegapAllocator(
                         };
                     }
 
+                    if (request.AllocationData.TryGetValue("matchId", out var allocatedMatch) &&
+                        Guid.TryParseExact(allocatedMatch?.ToString(), "N", out Guid allocationId) &&
+                        deploymentStatus.RequestId == requestId && !string.IsNullOrEmpty(requestId))
+                        await MatchRecords.RememberReadyDeploymentAsync(await FirestoreAsync(context),
+                            allocationId.ToString("N"), requestId, edgegapApiToken.Value);
                     return new PollResponse(PollStatus.Allocated)
                     {
                         AssignmentData = AssignmentData.IpPort(host, port.External),

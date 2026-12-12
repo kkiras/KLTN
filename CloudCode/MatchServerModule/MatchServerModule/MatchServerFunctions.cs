@@ -271,16 +271,25 @@ namespace KLTN.CloudCode.MatchServer
 
         [CloudCodeFunction("RecoverMatch")]
         public async Task<string> RecoverMatch(IExecutionContext context, string matchId, bool surrender,
-            string recoveryRoute = null)
+            string recoveryRoute = null, bool acknowledge = false)
         {
             var db = await FirestoreAsync(context);
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (acknowledge) return await MatchRecovery.AcknowledgeAsync(db, context.PlayerId, matchId);
             if (string.IsNullOrEmpty(matchId) && !surrender)
                 return await MatchRecovery.FindRouteAsync(db, context.PlayerId, now);
             if (recoveryRoute != null && !surrender)
                 return await MatchRecovery.SaveRouteAsync(db, context.PlayerId, matchId, recoveryRoute);
-            return await MatchRecovery.PlayerAsync(db, matchId,
-                context.PlayerId, surrender, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            string status = await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, surrender, now);
+            if (status == "active" || status == "pending")
+            {
+                string checkedStatus = await MatchRecovery.VerifyDedicatedAsync(db, matchId, now,
+                    (id, proof) => ProbeDeploymentAsync(context, id, proof));
+                if (checkedStatus == "settled")
+                    return await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, false, now);
+                if (checkedStatus != null) return checkedStatus;
+            }
+            return status;
         }
 
         [CloudCodeFunction("ListenPulse")]
@@ -305,7 +314,7 @@ namespace KLTN.CloudCode.MatchServer
             RequireServer(context, "SweepListenMatches");
             var db = await FirestoreAsync(context);
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            await MatchRecovery.SweepAsync(db, now);
+            await MatchRecovery.SweepAsync(db, now, (id, proof) => ProbeDeploymentAsync(context, id, proof));
         }
 
         [CloudCodeFunction("FinishPrivateMatch")]
@@ -319,6 +328,12 @@ namespace KLTN.CloudCode.MatchServer
         }
 
         #region Helpers
+
+        private async Task<DeploymentState> ProbeDeploymentAsync(IExecutionContext context, string id, string proof)
+        {
+            var secret = await gameApiClient.SecretManager.GetSecret(context, "EDGEGAP_API_TOKEN_KXD");
+            return await EdgegapDeploymentStatus.ReadAsync(http, id, proof, secret.Value);
+        }
 
         private static void RequireServer(IExecutionContext context, string function)
         {

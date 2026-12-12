@@ -5,6 +5,8 @@
         "KLTN.Infrastructure.Resilience",
         "KLTN.Authentication.Validation",
         "UnityEngine.TestRunner",
+        "Unity.TextMeshPro",
+        "UnityEngine.UI",
         "UnityEditor.TestRunner"
     ],
     "includePlatforms": [

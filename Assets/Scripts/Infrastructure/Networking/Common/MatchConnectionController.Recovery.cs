@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Threading.Tasks;
 using KLTN.Game.Domain;
 using KLTN.Game.Networking;
@@ -6,6 +7,7 @@ using KLTN.Infrastructure.CloudCode;
 using Unity.Services.Authentication;
 using Unity.Services.Core;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public sealed partial class MatchConnectionController
 {
@@ -26,6 +28,139 @@ public sealed partial class MatchConnectionController
     private int recoveryView;
     private string expectedResumeId;
     private const string RecoveryKey = "MatchRecovery.v1.";
+    private const string FailureDrawStatus = "server_failure_draw";
+    private const string FailureDrawMessage = "Không thể kết nối tới máy chủ. Trận đã kết thúc với kết quả Hòa.";
+    private string dismissedMatchId;
+    private string dismissedOwner;
+
+    private IEnumerator WaitForDedicatedServer()
+    {
+        int view = ++recoveryView;
+        string matchId = dedicatedMatchId;
+        expectedResumeId = matchId;
+        string player = SignedInPlayer;
+        var previousSnapshot = MatchProjectionRegistry.Current.Current;
+        reconnecting = true;
+        float deadline = Time.realtimeSinceStartup + AttemptTimeoutSeconds;
+        float nextAttempt = 0f;
+        float nextCheck = 0f;
+        Task<string> check = null;
+        string terminal = null;
+        overlay.ShowDialog("Đang chờ phản hồi từ máy chủ");
+        // NGO completes transport shutdown after the stopped callback returns.
+        yield return null;
+        while (view == recoveryView && player == SignedInPlayer)
+        {
+            if (check != null && check.IsCompleted)
+            {
+                string status = check.Result;
+                check = null;
+                if (IsTerminal(status)) { terminal = status; break; }
+                nextCheck = Time.realtimeSinceStartup + 2f;
+            }
+            var network = hookedManager;
+            var snapshot = MatchProjectionRegistry.Current.Current;
+            if (attemptActive && network != null && network.IsConnectedClient && snapshot != null &&
+                snapshot != previousSnapshot && snapshot.matchId == matchId && snapshot.matchStartedUtcMs > 0)
+            {
+                attemptActive = reconnecting = false;
+                overlay.HideDialog();
+                yield break;
+            }
+            if (Time.realtimeSinceStartup >= deadline) break;
+            if (saved?.matchId == matchId && check == null && Time.realtimeSinceStartup >= nextCheck)
+                check = CheckDedicatedStatusAsync(matchId);
+            if (network != null && !network.IsListening && !network.ShutdownInProgress &&
+                Time.realtimeSinceStartup >= nextAttempt)
+            {
+                attemptActive = true;
+                StartDedicatedClient(network);
+                nextAttempt = Time.realtimeSinceStartup + RetryDelaySeconds;
+            }
+            yield return null;
+        }
+        if (view != recoveryView) yield break;
+        matchRunning = false;
+        if (hookedManager != null && hookedManager.IsListening) hookedManager.Shutdown();
+        attemptActive = reconnecting = false;
+        if (player != SignedInPlayer) { overlay.HideDialog(); yield break; }
+        if (terminal != null) ShowRecoveryResult(terminal);
+        else
+        {
+            overlay.ShowDialog("Chưa thể xác nhận kết quả trận đấu.",
+                "Kiểm tra lại", () => StartCoroutine(WaitForDedicatedServer()), BackToMenuText, DismissRecovery);
+            if (saved?.matchId == matchId) _ = WatchDismissibleResultAsync(view, check);
+        }
+    }
+
+    private static async Task<string> CheckDedicatedStatusAsync(string matchId)
+    {
+        try { return await ListenMatchClient.RecoverAsync(matchId, false); }
+        catch (Exception ex) { Debug.LogWarning($"[Reconnect] {ex.Message}"); return null; }
+    }
+
+    private static bool IsTerminal(string status) =>
+        status == FailureDrawStatus || status == "won" || status == "lost" || status == "finished";
+
+    private void ShowRecoveryResult(string status)
+    {
+        if (status == FailureDrawStatus)
+        {
+            string id = saved?.matchId ?? dedicatedMatchId;
+            string owner = SignedInPlayer;
+            overlay.ShowDialog(FailureDrawMessage, "Xác nhận", () =>
+            {
+                if (owner != SignedInPlayer) { overlay.HideDialog(); return; }
+                if (saved?.matchId == id) ClearSaved();
+                if (!string.IsNullOrEmpty(owner))
+                {
+                    PlayerPrefs.SetString(RecoveryKey + owner + ".ack", id);
+                    PlayerPrefs.Save();
+                    _ = AcknowledgeDrawAsync(id);
+                }
+                overlay.HideDialog();
+                if (SceneManager.GetActiveScene().name == SceneNames.GameScene)
+                {
+                    var presenter = FindAnyObjectByType<MatchResultPresenter>();
+                    if (presenter != null) presenter.ShowServerFailureDraw(id);
+                    else ShowFinal(FailureDrawMessage);
+                }
+            });
+            return;
+        }
+        if (saved != null) ClearSaved();
+        ShowFinal(status == "won" ? "Trận đã kết thúc. Bạn thắng."
+            : status == "lost" ? "Trận đã kết thúc. Bạn thua." : "Trận đã kết thúc.");
+    }
+
+    private static async Task AcknowledgeDrawAsync(string id)
+    {
+        try { await ListenMatchClient.RecoverAsync(id, false, acknowledge: true); }
+        catch (Exception ex) { Debug.LogWarning($"[Reconnect] {ex.Message}"); }
+    }
+
+    private void DismissRecovery()
+    {
+        recoveryView++;
+        dismissedMatchId = saved?.matchId;
+        dismissedOwner = SignedInPlayer;
+        overlay.HideDialog();
+        if (SceneManager.GetActiveScene().name != SceneNames.MainMenu) GoToMainMenu();
+        else if (saved != null) _ = WatchDismissibleResultAsync(recoveryView, null);
+    }
+
+    private async Task WatchDismissibleResultAsync(int view, Task<string> inFlight)
+    {
+        var scene = SceneManager.GetActiveScene();
+        while (ViewingRecovery(view) && SceneManager.GetActiveScene() == scene)
+        {
+            var status = await (inFlight ?? CheckDedicatedStatusAsync(saved.matchId));
+            inFlight = null;
+            if (!ViewingRecovery(view) || SceneManager.GetActiveScene() != scene) return;
+            if (IsTerminal(status)) { ShowRecoveryResult(status); return; }
+            await FrameDelay.Delay(10000);
+        }
+    }
 
     private static string SignedInPlayer => UnityServices.State == ServicesInitializationState.Initialized
         && AuthenticationService.Instance.IsSignedIn ? AuthenticationService.Instance.PlayerId : null;
@@ -97,7 +232,7 @@ public sealed partial class MatchConnectionController
         PlayerPrefs.DeleteKey(RecoveryKey + saved.owner);
         PlayerPrefs.Save();
         saved = null;
-        recoveryView++;
+        if (!reconnecting) recoveryView++;
     }
 
     /// <summary>Restore only the authenticated player's previous match on this device.</summary>
@@ -130,6 +265,11 @@ public sealed partial class MatchConnectionController
         if (string.IsNullOrEmpty(json)) return;
         var record = JsonUtility.FromJson<SavedMatch>(json);
         if (record == null || record.owner != player || string.IsNullOrEmpty(record.matchId)) return;
+        if (PlayerPrefs.GetString(RecoveryKey + player + ".ack") == record.matchId)
+        {
+            _ = AcknowledgeDrawAsync(record.matchId);
+            return;
+        }
         var controller = Ensure();
         controller.saved = record;
         controller.route = record.route;
@@ -137,7 +277,9 @@ public sealed partial class MatchConnectionController
         controller.dedicatedPort = (ushort)record.port;
         controller.dedicatedMatchId = record.matchId;
         controller.listenJoinCode = record.code;
-        controller.OpenRecovery();
+        if (record.matchId == controller.dismissedMatchId && record.owner == controller.dismissedOwner)
+            _ = controller.WatchDismissibleResultAsync(++controller.recoveryView, null);
+        else controller.OpenRecovery();
     }
 
     public static void ShowRegistrationFailure()
@@ -148,7 +290,7 @@ public sealed partial class MatchConnectionController
     private void OpenRecovery()
     {
         overlay.HideBanner();
-        overlay.ShowDialog("Đang kiểm tra trạng thái trận…");
+        ShowWaiting("Đang kiểm tra trạng thái trận…");
         _ = WatchRecoveryAsync(++recoveryView, false);
     }
 
@@ -159,48 +301,62 @@ public sealed partial class MatchConnectionController
 
     private void SurrenderFromMenu()
     {
-        overlay.ShowDialog("Đang gửi yêu cầu đầu hàng…");
+        ShowWaiting("Đang gửi yêu cầu đầu hàng…");
         _ = WatchRecoveryAsync(++recoveryView, true);
     }
 
     private async Task WatchRecoveryAsync(int view, bool surrender)
     {
+        float deadline = Time.realtimeSinceStartup + AttemptTimeoutSeconds;
         while (ViewingRecovery(view))
         {
             try
             {
-                string status = await ListenMatchClient.RecoverAsync(saved.matchId, surrender);
+                var call = ListenMatchClient.RecoverAsync(saved.matchId, surrender);
+                int remaining = Mathf.Max(1, Mathf.CeilToInt((deadline - Time.realtimeSinceStartup) * 1000));
+                if (await Task.WhenAny(call, FrameDelay.Delay(remaining)) != call)
+                {
+                    _ = call.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    throw new TimeoutException();
+                }
+                string status = await call;
                 if (!ViewingRecovery(view)) return;
                 surrender = false;
-                if (status == "won" || status == "lost" || status == "finished")
+                if (IsTerminal(status))
                 {
-                    ClearSaved();
-                    ShowFinal(status == "won" ? "Trận đã kết thúc. Bạn thắng."
-                        : status == "lost" ? "Trận đã kết thúc. Bạn thua." : "Trận đã kết thúc.");
+                    ShowRecoveryResult(status);
                     return;
                 }
-                if (status == "pending") overlay.ShowDialog("Đã gửi yêu cầu đầu hàng. Đang chờ kết quả…");
-                else if (status == "preparing") overlay.ShowDialog("Đang xác nhận trận đấu…");
+                if (Time.realtimeSinceStartup >= deadline) throw new TimeoutException();
+                if (status == "pending") ShowWaiting("Đã gửi yêu cầu đầu hàng. Đang chờ kết quả…");
+                else if (status == "verifying") ShowWaiting("Đang chờ phản hồi từ máy chủ");
+                else if (status == "preparing") ShowWaiting("Đang xác nhận trận đấu…");
                 else if (status != "active") throw new InvalidOperationException("Unknown match status.");
                 else if (saved.awaitingResult)
-                    overlay.ShowDialog("Trận đã kết thúc. Đang chờ xác nhận kết quả…");
+                    ShowWaiting("Trận đã kết thúc. Đang chờ xác nhận kết quả…");
                 else if (route == Route.ListenHost)
-                    overlay.ShowDialog("Phòng đã đóng. Đang chờ xác nhận kết quả…");
+                    ShowWaiting("Phòng đã đóng. Đang chờ xác nhận kết quả…");
                 else
+                {
                     overlay.ShowDialog("Bạn có trận đang diễn ra. Chọn Thoát trận sẽ được tính là đầu hàng.",
-                        RejoinText, ResumeSavedMatch, "Thoát trận", SurrenderFromMenu);
+                        RejoinText, ResumeSavedMatch, "Thoát trận", SurrenderFromMenu, DismissRecovery);
+                    deadline = Time.realtimeSinceStartup + AttemptTimeoutSeconds;
+                }
             }
             catch (Exception exception)
             {
                 if (!ViewingRecovery(view)) return;
                 Debug.LogWarning($"[Reconnect] Cannot confirm match status: {exception.Message}");
                 overlay.ShowDialog("Chưa xác nhận được kết quả. Kiểm tra kết nối rồi thử lại.",
-                    "Kiểm tra lại", OpenRecovery, BackToMenuText, GoToMainMenu);
+                    "Kiểm tra lại", OpenRecovery, BackToMenuText, DismissRecovery);
                 return;
             }
             await FrameDelay.Delay(3000);
         }
     }
+
+    private void ShowWaiting(string message) =>
+        overlay.ShowDialog(message, BackToMenuText, DismissRecovery);
 
     private bool allowQuit;
     private bool sendingQuit;

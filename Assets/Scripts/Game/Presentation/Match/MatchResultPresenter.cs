@@ -101,14 +101,20 @@ public class MatchResultPresenter : MonoBehaviour
 
     #region Public API
 
-    public void ShowServerFailureDraw(string matchId)
+    public void ShowServerFailureDraw(string matchId, MatchSettlementDto receipt)
     {
         finishedMatchId = matchId;
         finishedOutcome = MatchOutcome.Draw;
         shownSettlement = null;
         HideAll();
         if (dimBackground != null) dimBackground.SetActive(true);
-        ShowBanner(new MatchResultRewards("+0", "+0", "0", null));
+        if (receipt == null)
+        {
+            ShowBanner(MatchResultRewards.Unknown("Chưa có thông tin phần thưởng."));
+            return;
+        }
+        stage = Stage.Loading;
+        HandleSettlementChanged(receipt);
     }
 
     /// <summary>Kept for persistent button listeners authored before the new screen.</summary>

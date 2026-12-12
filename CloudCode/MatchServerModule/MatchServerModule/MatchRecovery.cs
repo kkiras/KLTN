@@ -83,7 +83,7 @@ namespace KLTN.CloudCode.MatchServer
         }
 
         public static async Task<string> PlayerAsync(FirestoreAdmin db, string matchId,
-            string player, bool surrender, long now)
+            string player, bool surrender, long now, bool includeSettlement = false)
         {
             Validate(matchId);
             string state = await db.RunTransactionAsync(async tx =>
@@ -94,7 +94,15 @@ namespace KLTN.CloudCode.MatchServer
                 if (string.IsNullOrEmpty(player) || !players.Contains(player))
                     throw new MatchRejectedException("not_in_match");
                 if (FirestoreAdmin.Has(fields, "reportedAt"))
-                    return Result(fields, player);
+                {
+                    string result = Result(fields, player);
+                    if (!includeSettlement || result != "server_failure_draw") return result;
+                    var receipt = Newtonsoft.Json.JsonConvert.DeserializeObject<ReportResultResponse>(
+                        FirestoreAdmin.GetString(fields, "settlement"));
+                    var seat = receipt?.Players.Find(p => p.PlayerId == player);
+                    if (seat == null) throw new InvalidOperationException("Missing player settlement.");
+                    return Newtonsoft.Json.JsonConvert.SerializeObject(new { status = result, matchId, settlement = seat });
+                }
                 if (Expired(fields, now) && players.Count == 2) return "expired";
                 if (!FirestoreAdmin.GetBool(fields, "recoveryActive")) return "preparing";
                 if (FirestoreAdmin.Has(fields, "requestedLoser")) return "pending";
@@ -112,7 +120,7 @@ namespace KLTN.CloudCode.MatchServer
             });
             if (state != "expired") return state;
             await ResolveExpiredAsync(db, matchId, now);
-            return await PlayerAsync(db, matchId, player, false, now);
+            return await PlayerAsync(db, matchId, player, false, now, includeSettlement);
         }
 
         private static string Result(JsonObject fields, string player)

@@ -46,7 +46,13 @@ namespace KLTN.Client.Tests.Networking
                 Assert.That(root.GetComponentsInChildren<Button>().Length, Is.EqualTo(2));
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
 
-                controllerType.GetMethod("ShowRecoveryResult", Private).Invoke(controller, new object[] { "server_failure_draw" });
+                var receiptType = Type.GetType("KLTN.Game.Networking.MatchSettlementDto, Assembly-CSharp", true);
+                var receipt = JsonUtility.FromJson(
+                    "{\"matchId\":\"offline-fixture\",\"result\":\"draw\",\"state\":1,\"coins\":40," +
+                    "\"ranked\":true,\"rankDelta\":10,\"pointsBefore\":145,\"pointsAfter\":155}", receiptType);
+                var replyType = Type.GetType("KLTN.Infrastructure.CloudCode.RecoveryReply, Assembly-CSharp", true);
+                var reply = Activator.CreateInstance(replyType, "server_failure_draw", receipt);
+                controllerType.GetMethod("ShowRecoveryResult", Private).Invoke(controller, new[] { reply });
                 Assert.That(root.GetComponentsInChildren<TMP_Text>().Any(t =>
                     t.text == "Không thể kết nối tới máy chủ. Trận đã kết thúc với kết quả Hòa."));
                 var confirm = root.GetComponentsInChildren<Button>().Single();
@@ -58,6 +64,12 @@ namespace KLTN.Client.Tests.Networking
                 Assert.That(drawRoot.activeInHierarchy, Is.False);
                 confirm.onClick.Invoke();
                 Assert.That(drawRoot.activeInHierarchy, Is.True);
+                Assert.That(drawRoot.GetComponentsInChildren<TMP_Text>().Select(t => t.text), Does.Contain("+40"));
+                Assert.That(drawRoot.GetComponentsInChildren<TMP_Text>().Select(t => t.text), Does.Contain("+10"));
+                var presenter = scene.GetRootGameObjects().SelectMany(go => go.GetComponentsInChildren<MonoBehaviour>(true))
+                    .Single(c => c != null && c.GetType().Name == "MatchResultPresenter");
+                presenter.GetType().GetMethod("OnContinue", Private).Invoke(presenter, null);
+                Assert.That(presenter.GetType().GetField("stage", Private).GetValue(presenter).ToString(), Is.EqualTo("Progress"));
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene));
             }
             finally

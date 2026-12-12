@@ -24,12 +24,12 @@ namespace KLTN.Game.Domain.Tests
         }
 
         [Test]
-        public void Draw_IsZero()
+        public void Draw_AddsTenPoints()
         {
             RankedResult result = RankPointsPolicy.Compute(MatchOutcome.Draw, SeatId.Guest, null);
 
             Assert.AreEqual(RankedResultKind.Draw, result.Kind);
-            Assert.AreEqual(0, result.Delta);
+            Assert.AreEqual(10, result.Delta);
         }
 
         [Test]

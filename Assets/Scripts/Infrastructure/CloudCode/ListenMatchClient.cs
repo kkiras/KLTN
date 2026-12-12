@@ -3,12 +3,25 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using KLTN.Game.Domain;
+using KLTN.Game.Networking;
 using Newtonsoft.Json.Linq;
 using Unity.Services.Authentication;
 using Unity.Services.CloudCode;
 
 namespace KLTN.Infrastructure.CloudCode
 {
+    public sealed class RecoveryReply
+    {
+        public string Status { get; }
+        public MatchSettlementDto Settlement { get; }
+
+        public RecoveryReply(string status, MatchSettlementDto settlement = null)
+        {
+            Status = status;
+            Settlement = settlement;
+        }
+    }
+
     /// <summary>Player-authenticated registration and settlement for listen matches.</summary>
     public static class ListenMatchClient
     {
@@ -65,6 +78,22 @@ namespace KLTN.Infrastructure.CloudCode
             {
                 ["matchId"] = matchId, ["round"] = round
             }, token);
+        }
+
+        public static async Task<RecoveryReply> GetRecoveryStatusAsync(string matchId, bool surrender)
+        {
+            string reply = await CallAsync<string>("RecoverMatch", new Dictionary<string, object> {
+                ["matchId"] = matchId, ["surrender"] = surrender, ["includeSettlement"] = true
+            }, CancellationToken.None);
+            if (string.IsNullOrEmpty(reply) || reply[0] != '{') return new RecoveryReply(reply);
+            var data = JObject.Parse(reply);
+            var receipt = data["settlement"]?.ToObject<MatchSettlementDto>();
+            if ((string)data["matchId"] != matchId || (string)data["settlement"]?["playerId"] != PlayerId ||
+                receipt?.result != "draw" || (string)data["status"] != "server_failure_draw")
+                throw new InvalidOperationException("Biên nhận kết quả không khớp với trận đấu.");
+            receipt.matchId = matchId;
+            receipt.state = (int)MatchSettlementState.Saved;
+            return new RecoveryReply((string)data["status"], receipt);
         }
 
         public static async Task<MatchSettlementResult> ReportAsync(

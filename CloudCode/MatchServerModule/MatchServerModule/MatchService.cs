@@ -277,7 +277,7 @@ namespace KLTN.CloudCode.MatchServer
             long createdAt = FirestoreAdmin.ParseTimestamp(matchFields["createdAt"]);
             long startedAt = SaneStart(report.MatchStartedUtcMs, createdAt, nowUtcMs);
             bool ranked = FirestoreAdmin.GetBool(matchFields, "ranked", true);
-            bool recordOnly = failedDeployment != null || (!ranked && listenHostPlayerId != null)
+            bool recordOnly = (!ranked && listenHostPlayerId != null)
                 || (report.Outcome == "AbandonedDraw" && outcome == MatchOutcome.Draw);
             SeasonWindow? season = recordOnly ? null : await SeasonDocuments.RunningAsync(firestore, nowUtcMs);
             RankedEligibility eligibility = RankedEligibilityPolicy.Check(season, startedAt, nowUtcMs);

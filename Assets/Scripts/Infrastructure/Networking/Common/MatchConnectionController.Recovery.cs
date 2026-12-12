@@ -44,8 +44,8 @@ public sealed partial class MatchConnectionController
         float deadline = Time.realtimeSinceStartup + AttemptTimeoutSeconds;
         float nextAttempt = 0f;
         float nextCheck = 0f;
-        Task<string> check = null;
-        string terminal = null;
+        Task<RecoveryReply> check = null;
+        RecoveryReply terminal = null;
         overlay.ShowDialog("Đang chờ phản hồi từ máy chủ");
         // NGO completes transport shutdown after the stopped callback returns.
         yield return null;
@@ -53,9 +53,9 @@ public sealed partial class MatchConnectionController
         {
             if (check != null && check.IsCompleted)
             {
-                string status = check.Result;
+                var reply = check.Result;
                 check = null;
-                if (IsTerminal(status)) { terminal = status; break; }
+                if (IsTerminal(reply?.Status)) { terminal = reply; break; }
                 nextCheck = Time.realtimeSinceStartup + 2f;
             }
             var network = hookedManager;
@@ -93,17 +93,18 @@ public sealed partial class MatchConnectionController
         }
     }
 
-    private static async Task<string> CheckDedicatedStatusAsync(string matchId)
+    private static async Task<RecoveryReply> CheckDedicatedStatusAsync(string matchId)
     {
-        try { return await ListenMatchClient.RecoverAsync(matchId, false); }
+        try { return await ListenMatchClient.GetRecoveryStatusAsync(matchId, false); }
         catch (Exception ex) { Debug.LogWarning($"[Reconnect] {ex.Message}"); return null; }
     }
 
     private static bool IsTerminal(string status) =>
         status == FailureDrawStatus || status == "won" || status == "lost" || status == "finished";
 
-    private void ShowRecoveryResult(string status)
+    private void ShowRecoveryResult(RecoveryReply reply)
     {
+        string status = reply.Status;
         if (status == FailureDrawStatus)
         {
             string id = saved?.matchId ?? dedicatedMatchId;
@@ -122,7 +123,7 @@ public sealed partial class MatchConnectionController
                 if (SceneManager.GetActiveScene().name == SceneNames.GameScene)
                 {
                     var presenter = FindAnyObjectByType<MatchResultPresenter>();
-                    if (presenter != null) presenter.ShowServerFailureDraw(id);
+                    if (presenter != null) presenter.ShowServerFailureDraw(id, reply.Settlement);
                     else ShowFinal(FailureDrawMessage);
                 }
             });
@@ -149,7 +150,7 @@ public sealed partial class MatchConnectionController
         else if (saved != null) _ = WatchDismissibleResultAsync(recoveryView, null);
     }
 
-    private async Task WatchDismissibleResultAsync(int view, Task<string> inFlight)
+    private async Task WatchDismissibleResultAsync(int view, Task<RecoveryReply> inFlight)
     {
         var scene = SceneManager.GetActiveScene();
         while (ViewingRecovery(view) && SceneManager.GetActiveScene() == scene)
@@ -157,7 +158,7 @@ public sealed partial class MatchConnectionController
             var status = await (inFlight ?? CheckDedicatedStatusAsync(saved.matchId));
             inFlight = null;
             if (!ViewingRecovery(view) || SceneManager.GetActiveScene() != scene) return;
-            if (IsTerminal(status)) { ShowRecoveryResult(status); return; }
+            if (IsTerminal(status?.Status)) { ShowRecoveryResult(status); return; }
             await FrameDelay.Delay(10000);
         }
     }
@@ -312,19 +313,20 @@ public sealed partial class MatchConnectionController
         {
             try
             {
-                var call = ListenMatchClient.RecoverAsync(saved.matchId, surrender);
+                var call = ListenMatchClient.GetRecoveryStatusAsync(saved.matchId, surrender);
                 int remaining = Mathf.Max(1, Mathf.CeilToInt((deadline - Time.realtimeSinceStartup) * 1000));
                 if (await Task.WhenAny(call, FrameDelay.Delay(remaining)) != call)
                 {
                     _ = call.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                     throw new TimeoutException();
                 }
-                string status = await call;
+                var reply = await call;
+                string status = reply.Status;
                 if (!ViewingRecovery(view)) return;
                 surrender = false;
                 if (IsTerminal(status))
                 {
-                    ShowRecoveryResult(status);
+                    ShowRecoveryResult(reply);
                     return;
                 }
                 if (Time.realtimeSinceStartup >= deadline) throw new TimeoutException();

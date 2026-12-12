@@ -26,12 +26,12 @@ namespace KLTN.Game.Domain.Tests
         }
 
         [Test]
-        public void Draw_CountsAsLoss()
+        public void Draw_EarnsFortyCoins()
         {
             MatchReward reward = MatchRewardPolicy.Compute(MatchOutcome.Draw, SeatId.Host, null, 8);
 
             Assert.AreEqual(MatchResultKind.Draw, reward.Kind);
-            Assert.AreEqual(25, reward.Coins);
+            Assert.AreEqual(40, reward.Coins);
             Assert.AreEqual(0, reward.Silver);
         }
 

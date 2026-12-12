@@ -24,7 +24,7 @@ namespace KLTN.Game.Domain.Ranking
 
     /// <summary>
     /// Fixed points per ranked match (no Elo, no demotion protection).
-    /// Win +30, loss -20, draw 0, own surrender -20. Season points never go below 0.
+    /// Win +30, loss -20, draw +10, own surrender -20. Season points never go below 0.
     /// The same table is embedded in Firestore Security Rules by the rules exporter.
     /// </summary>
     public static class RankPointsPolicy
@@ -33,7 +33,7 @@ namespace KLTN.Game.Domain.Ranking
 
         public const int WinPoints = 30;
         public const int LossPoints = -20;
-        public const int DrawPoints = 0;
+        public const int DrawPoints = 10;
         public const int SurrenderPoints = -20;
 
         /// <summary>Security Rules reject a second result within this many seconds (anti-farming).</summary>

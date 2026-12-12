@@ -25,7 +25,7 @@ namespace KLTN.Game.Domain.Economy
     }
 
     /// <summary>
-    /// Win: 75 coins + 1 silver. Loss/draw: 25 coins.
+    /// Win: 75 coins + 1 silver. Draw: 40 coins. Loss: 25 coins.
     /// Surrendering before round 3: nothing (prevents join-and-surrender farming).
     /// The winner of a surrendered match always receives the full win reward.
     /// </summary>
@@ -34,6 +34,7 @@ namespace KLTN.Game.Domain.Economy
         public const int WinCoins = 75;
         public const int WinSilver = 1;
         public const int LossCoins = 25;
+        public const int DrawCoins = 40;
         public const int EarlySurrenderRoundThreshold = 3;
 
         public static MatchReward Compute(
@@ -50,7 +51,7 @@ namespace KLTN.Game.Domain.Economy
 
             if (outcome == MatchOutcome.Draw)
             {
-                return new MatchReward(MatchResultKind.Draw, LossCoins, 0);
+                return new MatchReward(MatchResultKind.Draw, DrawCoins, 0);
             }
 
             bool viewerWon =

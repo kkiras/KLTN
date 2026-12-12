@@ -271,7 +271,7 @@ namespace KLTN.CloudCode.MatchServer
 
         [CloudCodeFunction("RecoverMatch")]
         public async Task<string> RecoverMatch(IExecutionContext context, string matchId, bool surrender,
-            string recoveryRoute = null, bool acknowledge = false)
+            string recoveryRoute = null, bool acknowledge = false, bool includeSettlement = false)
         {
             var db = await FirestoreAsync(context);
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -280,13 +280,13 @@ namespace KLTN.CloudCode.MatchServer
                 return await MatchRecovery.FindRouteAsync(db, context.PlayerId, now);
             if (recoveryRoute != null && !surrender)
                 return await MatchRecovery.SaveRouteAsync(db, context.PlayerId, matchId, recoveryRoute);
-            string status = await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, surrender, now);
+            string status = await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, surrender, now, includeSettlement);
             if (status == "active" || status == "pending")
             {
                 string checkedStatus = await MatchRecovery.VerifyDedicatedAsync(db, matchId, now,
                     (id, proof) => ProbeDeploymentAsync(context, id, proof));
                 if (checkedStatus == "settled")
-                    return await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, false, now);
+                    return await MatchRecovery.PlayerAsync(db, matchId, context.PlayerId, false, now, includeSettlement);
                 if (checkedStatus != null) return checkedStatus;
             }
             return status;

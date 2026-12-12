@@ -142,8 +142,8 @@ class P
         string tc = await NewMatch("mc", T - 3 * M);
         var parallel = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => MatchService.ReportAsync(fs, Rep("mc", tc, "Draw", null, 6, T - 2 * M), now + 2 * M)));
         Check(parallel.Count(x => !x.AlreadyReported) == 1, $"3 concurrent reports settle once ({parallel.Count(x => x.AlreadyReported)} saw alreadyReported)");
-        Check(await Coins("u1") == (100, 1) && await Coins("u2") == (150, 0), "draw: 25 coins each, paid once");
-        Check(parallel[0].Players.All(p => p.Ranked && p.RankDelta == 0 && p.Result == "draw"), "draw scores 0 points (counted as played)");
+        Check(await Coins("u1") == (115, 1) && await Coins("u2") == (165, 0), "draw pays 40 coins to each player once");
+        Check(parallel[0].Players.All(p => p.Ranked && p.RankDelta == 10 && p.Result == "draw"), "draw scores 10 points");
 
         // Cooldown: the next result within 60 s of the previous scored one is not scored (still rewarded).
         string tq = await NewMatch("mq", T - 3 * M);
@@ -156,7 +156,9 @@ class P
         Check(early.Players[0].Result == "surrender_early" && early.Players[0].Coins == 0 && early.Players[0].RankDelta == -20
             && early.Players[1].Result == "win" && early.Players[1].Coins == 75, "early surrender: 0 coins, -20 points; winner +75");
 
-        // Floor at 0: p1 has 30 - 20 = 10 points; another loss leaves 0 (delta reported as -10).
+        // After a win, draw and surrender p1 has 20 points. Seed 10 to exercise the floor.
+        await fs.CommitAsync(new JsonArray { fs.Patch("seasons/1/entries/u1", new JsonObject {
+            ["points"] = FirestoreAdmin.Integer(10) }) });
         string tf = await NewMatch("mf", T + 6 * M);
         ReportResultResponse floor = await MatchService.ReportAsync(fs, Rep("mf", tf, "GuestWon", null, 5, T + 7 * M), now + 8 * M);
         Check(floor.Players[0].PointsBefore == 10 && floor.Players[0].PointsAfter == 0 && floor.Players[0].RankDelta == -10, "points never go below 0");
@@ -311,12 +313,22 @@ class P
             await MatchRecovery.PlayerAsync(fs, outage, "p2", false, now + M) == "pending",
             "stale heartbeat and pending surrender alone cannot decide a dedicated match");
         var beforeGuestDraw = await Coins("u2");
+        await Put("config/season", new JsonObject {
+            ["anchorSeasonId"] = FirestoreAdmin.Integer(49), ["anchorStartMs"] = FirestoreAdmin.Integer(T - M),
+            ["durationMs"] = FirestoreAdmin.Integer(H), ["lockMs"] = FirestoreAdmin.Integer(5 * M)
+        });
         await Task.WhenAll(MatchRecovery.SweepAsync(fs, now + M, Stopped),
             MatchRecovery.VerifyDedicatedAsync(fs, outage, now + M, Stopped));
         var lateReport = await MatchService.ReportAsync(fs, Rep(outage, outageToken, "GuestWon", "p1", 4, T), now + M);
         Check(lateReport.AlreadyReported && lateReport.Players.Count == 2 && lateReport.Players.All(p => p.Result == "draw") &&
-            await Coins("u1") == beforeDraw && await Coins("u2") == beforeGuestDraw,
-            "confirmed outage wins once over uncommitted surrender and concurrent reports, without rewards");
+            await Coins("u1") == (beforeDraw.coins + 40, beforeDraw.silver) &&
+            await Coins("u2") == (beforeGuestDraw.coins + 40, beforeGuestDraw.silver) &&
+            lateReport.Players.All(p => p.Ranked && p.RankDelta == 10),
+            "confirmed outage grants both seats their draw reward and rank points once");
+        var recovered = JsonNode.Parse(await MatchRecovery.PlayerAsync(fs, outage, "p2", false, now, true));
+        Check((string)recovered["settlement"]["playerId"] == "p2" && (int)recovered["settlement"]["coins"] == 40 &&
+            (int)recovered["settlement"]["pointsAfter"] - (int)recovered["settlement"]["pointsBefore"] == 10 &&
+            recovered["players"] == null, "recovery returns the caller's stored draw receipt");
         Check(await MatchRecovery.PlayerAsync(fs, outage, "p1", false, now) == "server_failure_draw" &&
             await MatchRecovery.PlayerAsync(fs, outage, "p2", false, now) == "server_failure_draw" &&
             await MatchRecovery.FindRouteAsync(fs, "p2", now) == outageRoute,
